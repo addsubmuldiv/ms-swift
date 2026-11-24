@@ -1,7 +1,7 @@
 # Copyright (c) ModelScope Contributors. All rights reserved.
 import inspect
 import trl
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from packaging import version
 from torch.utils.data import DataLoader
 from transformers import PreTrainedModel
@@ -76,7 +76,16 @@ class PPOTrainer(SwiftMixin, HFPPOTrainer):
 
     def train(self, *args, **kwargs):
         # remove args that are not needed for the HFPPOTrainer
-        super().train()
+        with self._mfu_session():
+            from swift.mfu.hf import ppo_optimization_scope
+            context = ppo_optimization_scope(self) if self._mfu is not None else nullcontext()
+            with context:
+                super().train()
+
+    def log(self, logs, *args, **kwargs):
+        if self._mfu is not None and 'objective/kl' in logs:
+            self._mfu.end_update()
+        return super().log(logs, *args, **kwargs)
 
     def _save_checkpoint(self, *args, **kwargs):
         kwargs.pop('metrics', None)

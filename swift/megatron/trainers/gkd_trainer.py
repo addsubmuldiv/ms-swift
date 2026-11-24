@@ -3,7 +3,7 @@ import os
 import random
 import torch
 import torch.nn.functional as F
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from mcore_bridge import set_random_seed
 from megatron.core import mpu
@@ -342,7 +342,8 @@ class MegatronGKDTrainer(MegatronRolloutMixin, MegatronRLHFTrainer):
         # constant within a step) instead of once per generation cycle, so it tracks student updates
         # across steps_per_generation. Runs outside the pipeline schedule, so PP > 1 is supported.
         if self._is_self_distillation:
-            self._compute_teacher_logits_local(encoded_batches)
+            with self._mfu.exclude() if self._mfu is not None else nullcontext():
+                self._compute_teacher_logits_local(encoded_batches)
 
     def loss_func(self,
                   output_tensor: torch.Tensor,

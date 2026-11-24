@@ -18,7 +18,7 @@ import torch.nn as nn
 import torch.utils.checkpoint
 import transformers
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import copy
 from datasets import Dataset as HfDataset
 from functools import partial, wraps
@@ -47,6 +47,7 @@ from swift.dataloader import BatchSamplerShard, DataLoaderDispatcher, DataLoader
 from swift.hub import get_hub
 from swift.loss import loss_map
 from swift.metrics import MeanMetric, compute_acc, eval_metrics_map
+from swift.mfu.session import mfu_cleanup
 from swift.model import get_llm_model, get_lm_head_model, save_checkpoint
 from swift.model.patcher import (gather_sequence_parallel_outputs, patch_frozen_module, revert_padding_free,
                                  transformers_seq_cls_forward)
@@ -116,6 +117,10 @@ class SwiftMixin:
 
         self.model_meta = model.model_meta
         self.model_info = model.model_info
+        self._mfu = None
+        if 'perf_log_model' in args.callbacks:
+            from swift.mfu.session import validate_mfu_request
+            validate_mfu_request(args)
 
         data_collator = self._get_data_collator(args, template)
         kwargs.update(self.create_loss_and_eval_metric(args))
@@ -154,6 +159,23 @@ class SwiftMixin:
     def _get_data_collator(self, args, template):
         padding_to = template.max_length if args.tuner_type == 'longlora' else None
         return partial(template.data_collator, padding_to=padding_to)
+
+    def get_batch_samples(self, *args, **kwargs):
+        if self._mfu is not None:
+            self._mfu.resume()
+        return super().get_batch_samples(*args, **kwargs)
+
+    def training_step(self, model, inputs, *args, **kwargs):
+        context = self._mfu.training_microbatch() if self._mfu is not None else nullcontext()
+        with context:
+            return super().training_step(model, inputs, *args, **kwargs)
+
+    def _prepare_inputs(self, inputs):
+        inputs = super()._prepare_inputs(inputs)
+        observer = getattr(self._mfu, 'model_observer', None)
+        if observer is not None:
+            observer.remember(inputs)
+        return inputs
 
     def _get_callbacks(self, args):
         callbacks = []
@@ -1046,7 +1068,35 @@ class SwiftMixin:
         # Avoid vit_gradient_checkpointing being overwritten by transformers.Trainer.gradient_checkpointing_enable.
         self.args.gradient_checkpointing = False
 
+    @contextmanager
+    def _mfu_session(self):
+        if 'perf_log_model' not in self.args.callbacks or self._mfu is not None:
+            yield
+            return
+        from swift.mfu.hf import create_hf_mfu_session
+        session = create_hf_mfu_session(self)
+        self._mfu = session
+        with mfu_cleanup(session.close):
+            try:
+                yield
+            finally:
+                self._mfu = None
+
     def train(self, *args, **kwargs):
+        gradient_checkpointing = self.args.gradient_checkpointing
+        try:
+            with mfu_cleanup(self.template.remove_post_encode_hook):
+                self._register_multimodal_post_encode_hooks()
+                self._save_initial_model(self.args.output_dir)
+                base_model = self.template.get_base_model(self.accelerator.unwrap_model(self.model))
+                self._prepare_gradient_checkpointing(base_model)
+                with self._mfu_session(), self.hub.patch_hub(), self._fix_grad_norm_nan(), \
+                        self._patch_skip_first_batches(), self._patch_deepspeed_load_checkpoint():
+                    return super().train(*args, **kwargs)
+        finally:
+            self.args.gradient_checkpointing = gradient_checkpointing
+
+    def _register_multimodal_post_encode_hooks(self):
         if self.model_meta.is_multimodal:
             models = []
             for model_name in ['model', 'ref_model', 'value_model', 'teacher_model']:
@@ -1064,18 +1114,6 @@ class SwiftMixin:
             models = list(set(self.accelerator.unwrap_model(model) for model in models))  # Deduplicate
             self.template.register_post_encode_hook(models)
             logger.info(f'Successfully registered post_encode hook: {[model.__class__.__name__ for model in models]}.')
-        self._save_initial_model(self.args.output_dir)
-
-        # gradient_checkpointing
-        gradient_checkpointing = self.args.gradient_checkpointing
-        base_model = self.template.get_base_model(self.accelerator.unwrap_model(self.model))  # fix peftmodel
-        self._prepare_gradient_checkpointing(base_model)
-        with self.hub.patch_hub(), self._fix_grad_norm_nan(), self._patch_skip_first_batches(
-        ), self._patch_deepspeed_load_checkpoint():
-            res = super().train(*args, **kwargs)
-        self.template.remove_post_encode_hook()
-        self.args.gradient_checkpointing = gradient_checkpointing  # recover
-        return res
 
     def push_to_hub(self, *args, **kwargs):
         with self.hub.patch_hub():
@@ -1116,9 +1154,14 @@ class SwiftMixin:
         metrics = self.custom_metrics[mode]
         prefix = 'eval_' if mode == 'eval' else ''
         logs.update(self.compute_custom_metrics(metrics, prefix))
+        if self._mfu is not None and mode == 'train':
+            logs.update(self._mfu.consume_metrics())
         return super().log(logs, *args, **kwargs)
 
     def _maybe_log_save_evaluate(self, tr_loss, *args, **kwargs):
+        if self._mfu is not None and (self.control.should_log or self.control.should_evaluate
+                                      or self.control.should_save or self.control.should_training_stop):
+            self._mfu.pause()
         if self.control.should_log and self.state.global_step > self._globalstep_last_logged:
             self.control.should_log = False
 

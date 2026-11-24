@@ -158,11 +158,13 @@ class MegatronRolloutMixin(BaseRolloutTrainerMixin):
 
     def _replace_data_iterator(self, data_iterator):
         if not self.unwrapped_models[0].training:
-            buffered_inputs = self._build_rollout_buffer(data_iterator)
+            with self._mfu.exclude() if self._mfu is not None else nullcontext():
+                buffered_inputs = self._build_rollout_buffer(data_iterator)
             return RerunDataIterator(iter(buffered_inputs[0]))
 
         if self._step % self.steps_per_generation == 0:
-            self._buffered_inputs = self._build_rollout_buffer(data_iterator)
+            with self._mfu.exclude() if self._mfu is not None else nullcontext():
+                self._buffered_inputs = self._build_rollout_buffer(data_iterator)
         encoded_batches = self._buffered_inputs[self._step % self.steps_per_generation]
         self._on_train_step_batch(encoded_batches)
         self._step += 1

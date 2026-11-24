@@ -36,6 +36,7 @@ from swift.megatron.utils import (apply_router_replay_patch, disable_forward_pre
                                   prepare_mcore_model, reconstruct_tensor_cp,
                                   reduce_max_stat_across_model_parallel_group, save_mcore_checkpoint,
                                   should_disable_forward_pre_hook, warmup_jit_function, wrap_model)
+from swift.mfu.session import mfu_cleanup
 from swift.template import Template
 from swift.trainers import dynamic_gradient_checkpointing
 from swift.trainers.utils import patch_modelscope_hub_timeout
@@ -76,6 +77,10 @@ class BaseMegatronTrainer(ABC):
             initialize_tp_communicators(args, self.config)
         warmup_jit_function(self.config, args)
         self._load_checkpoint()
+        self._mfu = None
+        if 'perf_log_model' in args.callbacks:
+            from swift.mfu.session import validate_mfu_request
+            validate_mfu_request(args)
 
         self.eval_metrics = None
         if args.check_model and hasattr(args, 'model_dir'):
@@ -115,6 +120,8 @@ class BaseMegatronTrainer(ABC):
     def on_log(self, logs, prefix=''):
         n_steps = logs.pop('n_steps')
         self._log_callback(logs, n_steps)
+        if self._mfu is not None and not prefix:
+            logs.update(self._mfu.consume_metrics())
         if prefix:
             logs = {f'{prefix}{k}': v for k, v in logs.items()}
         self._last_logged_metrics = dict(logs)
@@ -681,7 +688,17 @@ class BaseMegatronTrainer(ABC):
             torch.cuda.synchronize()
             logger.info(f'NCCL communicator warm-up done ({warmed} groups).')
 
-        self.call_event('on_train_begin')
+        created_mfu = False
+        if 'perf_log_model' in self.args.callbacks and self._mfu is None:
+            from swift.mfu.megatron import create_megatron_mfu_session
+            self._mfu = create_megatron_mfu_session(self)
+            created_mfu = True
+        try:
+            self.call_event('on_train_begin')
+        except BaseException as error:
+            if created_mfu:
+                self._close_mfu(training_error=error)
+            raise
         self._train_metrics = {}
 
     def setup_training(self, train_dataset, val_dataset):
@@ -708,7 +725,11 @@ class BaseMegatronTrainer(ABC):
 
         self.call_event('on_step_begin')
         maybe_finalize_async_save(args, blocking=False)
-        metrics, grad_norm, update_successful = self.train_step(train_data_iterator)
+        mfu_context = self._mfu.training_microbatch() if self._mfu is not None else nullcontext()
+        if self._mfu is not None:
+            self._mfu.resume()
+        with mfu_context:
+            metrics, grad_norm, update_successful = self.train_step(train_data_iterator)
 
         if state.iteration == self._start_iteration:
             if update_successful:
@@ -721,6 +742,9 @@ class BaseMegatronTrainer(ABC):
 
         state.iteration += 1
         self.call_event('on_step_end')
+        if self._mfu is not None and (state.should_log or state.should_eval or state.should_save
+                                      or state.iteration == args.train_iters):
+            self._mfu.pause()
         self._aggregated_metrics(metrics, self._train_metrics)
         self._train_metrics['grad_norm'] = grad_norm
         learning_rate = self._get_reported_learning_rate()
@@ -730,6 +754,10 @@ class BaseMegatronTrainer(ABC):
             state.should_log = False
             self.on_log(logs=self._train_metrics)
             self._train_metrics = {}
+        elif self._mfu is not None and state.iteration == args.train_iters:
+            mfu_tail = self._mfu.consume_metrics()
+            if mfu_tail:
+                self.call_event('on_log', logs=mfu_tail)
 
         eval_metrics = None
         if state.should_eval:
@@ -756,17 +784,31 @@ class BaseMegatronTrainer(ABC):
 
         return state.iteration < args.train_iters
 
+    def _close_mfu(self, *, training_error=None):
+        session, self._mfu = self._mfu, None
+        if session is not None:
+            session.close(training_error=training_error)
+
     def finalize_training(self):
         """Cleanup after training loop completes."""
-        self.call_event('on_train_end')
-        if self._pre_hook_enabled:
-            disable_forward_pre_hook(self.wrapped_models)
-        maybe_finalize_async_save(self.args, blocking=True, terminate=True)
+
+        def disable_train_hook():
+            if self._pre_hook_enabled:
+                disable_forward_pre_hook(self.wrapped_models)
+                self._pre_hook_enabled = False
+
+        finish_save = partial(maybe_finalize_async_save, self.args, blocking=True, terminate=True)
+        with mfu_cleanup(self._close_mfu, disable_train_hook, finish_save):
+            self.call_event('on_train_end')
 
     def train(self, train_dataset, val_dataset):
-        train_data_iterator, val_data_iterator = self.setup_training(train_dataset, val_dataset)
-        while self.state.iteration < self.args.train_iters:
-            self.run_train_step(train_data_iterator, val_data_iterator)
+        try:
+            train_data_iterator, val_data_iterator = self.setup_training(train_dataset, val_dataset)
+            while self.state.iteration < self.args.train_iters:
+                self.run_train_step(train_data_iterator, val_data_iterator)
+        except BaseException as error:
+            self._close_mfu(training_error=error)
+            raise
         self.finalize_training()
 
     def _determine_best_metric(self, metrics) -> bool:
@@ -1086,6 +1128,14 @@ class BaseMegatronTrainer(ABC):
         pass
 
     def _prepare_batch(self, data, vp_stage=None):
+        observer = getattr(self._mfu, 'model_observer', None)
+        if observer is not None:
+            work = observer.prepare(data, vp_stage or 0)
+            data = prepare_batch(self.args, data, vp_stage=vp_stage)
+            observer.bind(data, work)
+            return data
+        if self._mfu is not None:
+            self._mfu.capture(data, chunk=vp_stage or 0)
         return prepare_batch(self.args, data, vp_stage=vp_stage)
 
     def get_batch(self, data_iterator, vp_stage=None):
