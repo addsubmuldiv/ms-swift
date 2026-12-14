@@ -272,7 +272,6 @@ class Qwen3_5Loader(Qwen3VLLoader):
     # The default SDPA path resolves to a cuDNN kernel whose bf16 backward NaNs on this family;
     # use flash_attention_2. MoE / 3.8 subclasses share the attention stack and inherit this.
     unsupported_attn_dtypes = (('sdpa', 'bfloat16'), ('sdpa', None))
-    unsupported_attn_dtype_exempt_platforms = ('NPU', )
     models = [
         'Qwen/Qwen3.5-0.8B',
         'Qwen/Qwen3.5-2B',

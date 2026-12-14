@@ -2384,12 +2384,6 @@ def _check_attn_dtype_support(model_config: 'ModelConfig', is_megatron: bool) ->
     unsupported = getattr(loader_cls, 'unsupported_attn_dtypes', None)
     if not unsupported:
         return
-    exempt_platforms = getattr(loader_cls, 'unsupported_attn_dtype_exempt_platforms', ())
-    if exempt_platforms:
-        from twinkle.utils import Platform
-
-        if Platform.get_platform().__name__ in exempt_platforms:
-            return
     attn_impl = model_config.attn_impl
     dtype = model_config.torch_dtype
     for family_attn, family_dtype in unsupported:

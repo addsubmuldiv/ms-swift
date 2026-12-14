@@ -647,30 +647,15 @@ def test_attn_impl_availability_points_at_the_package(monkeypatch):
         ('flash_attention_2', 'bfloat16', None),
     ],
 )
-@pytest.mark.parametrize('platform_name', ['GPU', 'XPU'])
-def test_attn_dtype_support_reads_the_family_declaration(impl, dtype, needle, platform_name, monkeypatch):
+def test_attn_dtype_support_reads_the_family_declaration(impl, dtype, needle):
     """The Qwen3.5 family declares (sdpa, bf16) and (sdpa, default dtype) broken; an unset dtype
     resolves to bf16 so it counts as the None entry."""
-    from twinkle.utils import Platform
-    from twinkle.utils.platforms import GPU, XPU
-
-    monkeypatch.setattr(Platform, 'get_platform', lambda: GPU if platform_name == 'GPU' else XPU)
     model = ModelConfig(model='Qwen/Qwen3.5-0.8B', attn_impl=impl, torch_dtype=dtype)
     if needle is None:
         _check_attn_dtype_support(model, False)
         return
     with pytest.raises(ValueError, match=needle):
         _check_attn_dtype_support(model, False)
-
-
-@pytest.mark.parametrize('model_type', ['qwen3_5', 'qwen3_5_moe'])
-def test_qwen35_cuda_sdpa_restriction_does_not_apply_to_npu(model_type, monkeypatch):
-    from twinkle.utils import Platform
-    from twinkle.utils.platforms import NPU
-
-    monkeypatch.setattr(Platform, 'get_platform', lambda: NPU)
-    _check_attn_dtype_support(
-        ModelConfig(model='local-checkpoint', model_type=model_type, attn_impl='sdpa', torch_dtype='bfloat16'), False)
 
 
 def test_attn_dtype_support_skips_megatron_and_unnamed_models():
