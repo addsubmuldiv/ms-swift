@@ -28,25 +28,21 @@ bash prepare.sh sample  # ModelScope 下载全部分片，抽取 5% 预处理
 
 | 训练 | 单机 | 双机 | 默认 packing | DeepSpeed |
 |---|---|---|---|---|
-| 8B 全参 | train_8b_full_1node.sh | train_8b_full_2node.sh | 16K | ZeRO-2 |
-| 8B LoRA | train_8b_lora_1node.sh | train_8b_lora_2node.sh | 16K | ZeRO-2 |
-| 32B 全参 | train_32b_full_1node.sh | train_32b_full_2node.sh | 12K | ZeRO-3 |
-| 32B LoRA | train_32b_lora_1node.sh | train_32b_lora_2node.sh | 12K | ZeRO-3 |
-| 8B LoRA dahua | train_8b_lora_1node_dahua.sh | train_8b_lora_2node_dahua.sh | 16K | [ZeRO-2](configs/dahua_zero2.json) |
+| 8B LoRA dahua | train_8b_lora_1node_dahua.sh | train_8b_lora_2node_dahua.sh | 8K | [ZeRO-2](configs/dahua_zero2.json) |
 | 32B LoRA dahua | train_32b_lora_1node_dahua.sh | train_32b_lora_2node_dahua.sh | 12K | [ZeRO-3](configs/dahua_zero3.json) |
 
-默认 LoRA 使用 rank 16、alpha 32、dropout 0。`dahua` 使用 rank 64、alpha 128、dropout 0.05，两份配置均开启 `overlap_comm`。对比时为两组指定不同的 `OUTPUT_DIR`。
+`dahua` 使用 rank 64、alpha 128、dropout 0.05，两份配置均开启 `overlap_comm`。对比时为两组指定不同的 `OUTPUT_DIR`。
 
 ```bash
-# 单机
-MAX_STEPS=20 bash train_8b_full_1node.sh
+# 单机，控制 跑完一个epoch
+MAX_STEPS=-1 bash train_8b_lora_1node_dahua.sh
 
 # 双机均设置主节点可达 IP
 export MASTER_ADDR=主节点IP
 # 仅主节点
-NODE_RANK=0 MAX_STEPS=20 bash train_8b_full_2node.sh
+NODE_RANK=0 MAX_STEPS=-1 bash train_8b_lora_2node_dahua.sh
 # 仅从节点
-NODE_RANK=1 MAX_STEPS=20 bash train_8b_full_2node.sh
+NODE_RANK=1 MAX_STEPS=-1 bash train_8b_lora_2node_dahua.sh
 ```
 
 默认每机 8 卡、端口 29500，可设置 `NPROC_PER_NODE`、`MASTER_PORT`、`PACKING_LENGTH`、`MBS`、`GRAD_ACCUM`、`OUTPUT_DIR`。超长样本会在每台机器的 `TMPDIR` 生成临时缓存，需预留空间。默认跑一轮，仅记录性能，不保存权重。每次测试建议指定新的输出目录。GPU 配置为起测值，尚未实卡测速。
