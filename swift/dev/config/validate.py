@@ -2363,7 +2363,7 @@ def _check_attn_dtype_support(model_config: 'ModelConfig', is_megatron: bool) ->
     correctly on its architecture; validation reads it before anything loads. Transformers backend
     only: Megatron has its own attention stack.
 
-    TODO: the declaration has no package-version dimension. The same sdpa + bf16 backward NaN was seen on
+    TODO: the declaration has no environment dimension. The same sdpa + bf16 backward NaN was seen on
     Qwen2.5 in a torch 2.14.1 / transformers 5.19 environment (results/R/DESIGN-1203/FINDING_f5s4_nan.md)
     while torch 2.13.0 trains it cleanly, so qwen2_5 cannot be declared broken outright. Once that
     environment difference is isolated to one package version, add a warn-only tier keyed on it
