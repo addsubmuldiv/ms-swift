@@ -1086,15 +1086,10 @@ class ModelLoader:
             expose_nested_multimodal_attrs(model)
         return model
 
-    @classmethod
-    def supports_memory_efficient_init(cls) -> bool:
-        """Custom checkpoint construction needs a matching weight-free constructor."""
-        return (cls.build_model is ModelLoader.build_model
-                or cls.build_model_from_config is not ModelLoader.build_model_from_config)
-
     def build_model_from_config(self, config: PretrainedConfig, processor, **kwargs) -> PreTrainedModel:
         """Build the same family without loading weights; Twinkle owns the meta context."""
-        if not self.supports_memory_efficient_init():
+        if (type(self).build_model is not ModelLoader.build_model
+                and type(self).build_model_from_config is ModelLoader.build_model_from_config):
             raise ValueError(f'{type(self).__name__} overrides build_model(); implement build_model_from_config() '
                              'with the same construction adaptations before enabling memory_efficient_init.')
         model_cls = self._resolve_load_model_cls()

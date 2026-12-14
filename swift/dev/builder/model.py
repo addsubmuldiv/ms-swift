@@ -1244,12 +1244,8 @@ def _build_transformers_model(
             kwargs['gradient_checkpointing'] = train_config.gradient_checkpointing
             if train_config.gradient_checkpointing_kwargs:
                 kwargs['gradient_checkpointing_kwargs'] = train_config.gradient_checkpointing_kwargs
-            if train_config.memory_efficient_init or (distributed_config.fsdp
-                                                      and _field_was_requested(train_config, 'memory_efficient_init')):
-                kwargs['memory_efficient_init'] = train_config.memory_efficient_init
-        # Custom checkpoint construction may require adaptations absent from the config constructor.
-        if distributed_config.fsdp and model_loader is not None and not model_loader.supports_memory_efficient_init():
-            kwargs.setdefault('memory_efficient_init', False)
+            if train_config.memory_efficient_init:
+                kwargs['memory_efficient_init'] = True
         if model_loader is not None:
             kwargs['model_arch'] = _loader_model_arch(model_loader)
         if (train_config is not None and train_config.vit_gradient_checkpointing is not None

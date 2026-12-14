@@ -8,57 +8,6 @@ import pytest
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-# ---------------------------------------------------------------- FSDP initialization
-
-
-def test_fsdp_forwards_explicit_init_and_leaves_default_to_strategy(monkeypatch):
-    from swift.dev import model as dev_model
-    from swift.dev.builder import model as builder_model
-    from swift.dev.config import DistributedConfig, ModelConfig, TrainConfig
-
-    monkeypatch.setattr(builder_model, '_resolve_model_loader', lambda _: None)
-    monkeypatch.setattr(builder_model, '_build_hf_config', lambda *_: SimpleNamespace(model_type='qwen3'))
-    monkeypatch.setattr(dev_model, 'TransformersModel', lambda **kwargs: kwargs)
-    model = ModelConfig(model='local-checkpoint')
-    distributed = DistributedConfig(mode='local', fsdp='fsdp2')
-    kwargs = builder_model._build_transformers_model(model, distributed, train_config=TrainConfig())
-    assert 'memory_efficient_init' not in kwargs
-    for value in (False, True):
-        train = TrainConfig(memory_efficient_init=value)
-        train._explicit_fields = {'memory_efficient_init'}
-        kwargs = builder_model._build_transformers_model(model, distributed, train_config=train)
-        assert kwargs['memory_efficient_init'] is value
-
-
-def test_fsdp_custom_loader_needs_matching_meta_constructor(monkeypatch):
-    from swift.dev import model as dev_model
-    from swift.dev.builder import model as builder_model
-    from swift.dev.config import DistributedConfig, ModelConfig, TrainConfig
-    from swift.dev.model.loader.base import ModelLoader
-
-    class CustomLoader(ModelLoader):
-
-        def build_model(self, *args, **kwargs):
-            raise NotImplementedError
-
-    class MetaLoader(CustomLoader):
-
-        def build_model_from_config(self, *args, **kwargs):
-            raise NotImplementedError
-
-    monkeypatch.setattr(builder_model, '_build_hf_config', lambda *_: SimpleNamespace(model_type='qwen3'))
-    monkeypatch.setattr(dev_model, 'TransformersModel', lambda **kwargs: kwargs)
-    model = ModelConfig(model='local-checkpoint')
-    distributed = DistributedConfig(mode='local', fsdp='fsdp2')
-    for loader in (ModelLoader, CustomLoader, MetaLoader):
-        monkeypatch.setattr(builder_model, '_resolve_model_loader', lambda _, cls=loader: cls(None))
-        kwargs = builder_model._build_transformers_model(model, distributed, train_config=TrainConfig())
-        if loader is CustomLoader:
-            assert kwargs['memory_efficient_init'] is False
-        else:
-            assert 'memory_efficient_init' not in kwargs
-
-
 # ---------------------------------------------------------------- param groups
 
 
