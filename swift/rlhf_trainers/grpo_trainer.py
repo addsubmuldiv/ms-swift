@@ -193,16 +193,20 @@ class GRPOTrainer(RolloutTrainerMixin, SwiftMixin, HFGRPOTrainer):
         #   - Completions are generated for each batch without buffering or reuse
         # Returns a single local batch in both cases.
 
-        mode = 'train' if self.model.training else 'eval'
-        if mode == 'train':
-            num_rollout_samples = self.args.steps_per_generation * self.template.sequence_parallel_size
-            generate_every = num_rollout_samples * self.num_iterations
-            if self._step % generate_every == 0 or self._buffered_inputs is None:
-                micro_batches = self._generate_and_score_completions(inputs)
-                self._buffered_inputs = micro_batches
+        training = self.model.training
+        num_rollout_samples = self.args.steps_per_generation * self.template.sequence_parallel_size
+        generate_every = num_rollout_samples * self.num_iterations
+        if not training or self._step % generate_every == 0 or self._buffered_inputs is None:
+            with self._mfu.exclude() if self._mfu is not None else nullcontext():
+                generated = self._generate_and_score_completions(inputs)
+            if training:
+                self._buffered_inputs = generated
+        if training:
             micro_batch = self._buffered_inputs[self._step % num_rollout_samples]
         else:
-            micro_batch = self._generate_and_score_completions(inputs)
+            micro_batch = generated
+        if self._mfu is not None:
+            self._mfu.model_observer.remember(micro_batch)
         return micro_batch
 
     def _rollout_samples(self, inputs: DataType) -> List[GRPOSample]:
@@ -1316,17 +1320,21 @@ class GRPOTrainer(RolloutTrainerMixin, SwiftMixin, HFGRPOTrainer):
             if start_idx < batch_size:
                 chunk_model_inputs, chunk_grpo_batch = self.get_chunked_inputs(model_inputs, grpo_batch, start_idx,
                                                                                end_idx, origin_data)
+                if self._mfu is not None:
+                    self._mfu.model_observer.remember(chunk_model_inputs)
                 chunk_weight = end_idx - start_idx
             else:
                 is_dummy = True
                 chunk_weight = 0
 
             # Cancel the outer sample weighting only for the window-normalized policy loss, before auxiliary losses.
-            chunk_loss, chunk_metrics_data = self._compute_loss_and_metrics(
-                model,
-                chunk_model_inputs,
-                chunk_grpo_batch,
-                policy_loss_scale=batch_size / chunk_weight if not is_dummy else 1.0)
+            capture_scope = self._mfu.without_workload() if is_dummy and self._mfu is not None else nullcontext()
+            with capture_scope:
+                chunk_loss, chunk_metrics_data = self._compute_loss_and_metrics(
+                    model,
+                    chunk_model_inputs,
+                    chunk_grpo_batch,
+                    policy_loss_scale=batch_size / chunk_weight if not is_dummy else 1.0)
 
             if not is_dummy:
                 losses.append(chunk_loss * chunk_weight)
@@ -1837,7 +1845,8 @@ class GRPOTrainer(RolloutTrainerMixin, SwiftMixin, HFGRPOTrainer):
     def training_step(self, model: nn.Module, inputs: DataType, num_items_in_batch=None) -> torch.Tensor:
         if self.args.async_generate and self.eval_flag:
             # Wait for the eval rollout to complete
-            self._wait_queue(self.eval_queue)
+            with self._mfu.exclude() if self._mfu is not None else nullcontext():
+                self._wait_queue(self.eval_queue)
             self.eval_flag = False
         return super().training_step(model, inputs, num_items_in_batch)
 

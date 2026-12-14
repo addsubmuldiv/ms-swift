@@ -1451,7 +1451,8 @@ def _run_qwen3_5_gated_delta_net_sequence_parallel_forward(
     head_slice = slice(sp_rank * local_num_v_heads, (sp_rank + 1) * local_num_v_heads) if sp_enabled else slice(None)
     g = -mod.A_log[head_slice].float().exp() * F.softplus(a.float() + mod.dt_bias[head_slice])
 
-    if local_num_v_heads // local_num_k_heads > 1:
+    if (local_num_v_heads // local_num_k_heads > 1
+            and not getattr(selected_chunk_gated_delta_rule, '_swift_native_grouped_qk', False)):
         repeat = local_num_v_heads // local_num_k_heads
         query = query.repeat_interleave(repeat, dim=2)
         key = key.repeat_interleave(repeat, dim=2)

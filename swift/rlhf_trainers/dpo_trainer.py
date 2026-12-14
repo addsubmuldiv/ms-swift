@@ -475,6 +475,8 @@ class DPOTrainer(RLHFTrainerMixin, SwiftMixin, DataLoaderMixin, HFDPOTrainer):
         custom_metrics = self.custom_metrics[mode]
         prefix = 'eval_' if mode == 'eval' else ''
         logs.update(self.compute_custom_metrics(custom_metrics, prefix))
+        if self._mfu is not None and mode == 'train':
+            logs.update(self._mfu.consume_metrics())
         return Trainer.log(self, logs, start_time)
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):

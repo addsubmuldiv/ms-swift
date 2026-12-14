@@ -352,15 +352,20 @@ class GKDTrainer(RolloutTrainerMixin, SwiftMixin, HFGKDTrainer):
 
     @profiling_decorator
     def _prepare_inputs(self, inputs: DataType) -> Dict[str, torch.Tensor]:
-        mode = 'train' if self.model.training else 'eval'
+        training = self.model.training
         steps_per_generation = self.args.steps_per_generation
-        if mode == 'train':
-            if self._step % steps_per_generation == 0 or self._buffered_inputs is None:
-                self._buffered_inputs = self._generate_and_score_completions(inputs)
+        if not training or self._step % steps_per_generation == 0 or self._buffered_inputs is None:
+            with self._mfu.exclude() if self._mfu is not None else nullcontext():
+                generated = self._generate_and_score_completions(inputs)
+            if training:
+                self._buffered_inputs = generated
+        if training:
             inputs = self._buffered_inputs[self._step % steps_per_generation]
             self._step += 1
         else:
-            inputs = self._generate_and_score_completions(inputs)[0]
+            inputs = generated[0]
+        if self._mfu is not None:
+            self._mfu.model_observer.remember(inputs)
         return inputs
 
     def _fetch_and_assemble_teacher_logprobs(self, chunks):
@@ -412,7 +417,9 @@ class GKDTrainer(RolloutTrainerMixin, SwiftMixin, HFGKDTrainer):
                       model: nn.Module,
                       inputs: DataType,
                       num_items_in_batch: Optional[int] = None) -> torch.Tensor:
-        return HFSFTTrainer.training_step(self, model, inputs, num_items_in_batch)
+        context = self._mfu.training_microbatch() if self._mfu is not None else nullcontext()
+        with context:
+            return HFSFTTrainer.training_step(self, model, inputs, num_items_in_batch)
 
     def prediction_step(self, model, inputs, prediction_loss_only, ignore_keys=None):
         inputs = self._prepare_inputs(inputs)
