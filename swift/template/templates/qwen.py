@@ -590,6 +590,8 @@ register_template(
 
 class Qwen3VLTemplate(Qwen2VLTemplate):
     version = 'v3'
+    # Truncation must preserve the separators between image/video spans for mRoPE.
+    placeholder_tokens = ['<|image_pad|>', '<|video_pad|>', '<|vision_start|>', '<|vision_end|>']
 
     def _encode(self, inputs: StdTemplateInputs) -> Dict[str, Any]:
         encoded = Template._encode(self, inputs)

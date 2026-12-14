@@ -266,6 +266,8 @@ class Template(ProcessorMixin):
         self.init_env_args()
 
     def _init_placeholder_tokens(self):
+        # Keep converted token IDs in instance state for spawn packing workers.
+        self.placeholder_tokens = list(self.placeholder_tokens)
         for mm_type in ['image', 'video', 'audio']:
             mm_token = getattr(self.processor, f'{mm_type}_token', None)
             mm_token_id = getattr(self.processor, f'{mm_type}_token_id', None)
