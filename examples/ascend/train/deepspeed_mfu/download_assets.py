@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-root = Path('/download')
+root = Path(os.environ.get('SWIFT_DOWNLOAD_DIR', '/download'))
 repo = os.environ['REPO']
 if os.environ['ASSET'] == 'visualweb':
     import hashlib

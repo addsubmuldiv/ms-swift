@@ -6,7 +6,7 @@ from pathlib import Path
 
 from swift.dataset import DatasetLoader, DatasetMeta, register_dataset
 
-ROOT = Path('/data/raw')
+ROOT = Path(os.environ.get('SWIFT_VISUALWEB_DIR', '/data/raw'))
 FIELDS = List({'bytes': Value('binary'), 'path': Value('string')})
 
 
