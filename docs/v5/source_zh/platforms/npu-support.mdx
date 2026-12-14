@@ -71,6 +71,9 @@ vLLM-Ascend 需要与 CANN，torch 和 torch_npu 按整套兼容矩阵安装，�
 |          | vLLM                | 已支持   |
 |          | SGLang              | 暂不支持 |
 
+Qwen3.5 系列在 GPU 上的 BF16 SDPA 反向 NaN 校验针对 cuDNN 路径，不适用于昇腾 NPU。
+NPU 上可根据实际 CANN 和 TorchNPU 版本选择 `--attn_impl sdpa` 或 `--attn_impl flash_attention_2`。
+
 ### 已验证 SFT 组合
 
 | algorithm | model families              | strategy              | hardware          |

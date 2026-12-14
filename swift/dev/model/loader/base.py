@@ -620,7 +620,9 @@ class ModelLoader:
     model_framework: Optional[str] = None
     # ``(attn_impl, torch_dtype)`` pairs known NOT to train correctly on transformers; config validation
     # refuses a matching run. ``attn_impl=None`` also matches an unset config value; Megatron ignores this.
-    unsupported_attn_dtypes: Sequence[Tuple[Optional[str], str]] = ()
+    unsupported_attn_dtypes: Sequence[Tuple[Optional[str], Optional[str]]] = ()
+    # Platforms on which the declared attention/dtype restriction has been verified not to apply.
+    unsupported_attn_dtype_exempt_platforms: Tuple[str, ...] = ()
 
     # Resolved lazily; unset config_cls/processor_cls fall back to Auto*, model_cls has no safe default.
     # Each may be an ordered spec sequence: the first that resolves wins (see `_import_candidates`).
@@ -1086,10 +1088,15 @@ class ModelLoader:
             expose_nested_multimodal_attrs(model)
         return model
 
+    @classmethod
+    def supports_memory_efficient_init(cls) -> bool:
+        """Custom checkpoint construction needs a matching weight-free constructor."""
+        return (cls.build_model is ModelLoader.build_model
+                or cls.build_model_from_config is not ModelLoader.build_model_from_config)
+
     def build_model_from_config(self, config: PretrainedConfig, processor, **kwargs) -> PreTrainedModel:
         """Build the same family without loading weights; Twinkle owns the meta context."""
-        if (type(self).build_model is not ModelLoader.build_model
-                and type(self).build_model_from_config is ModelLoader.build_model_from_config):
+        if not self.supports_memory_efficient_init():
             raise ValueError(f'{type(self).__name__} overrides build_model(); implement build_model_from_config() '
                              'with the same construction adaptations before enabling memory_efficient_init.')
         model_cls = self._resolve_load_model_cls()

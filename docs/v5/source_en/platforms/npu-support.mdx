@@ -71,6 +71,9 @@ vLLM-Ascend must be installed together with CANN, torch and torch_npu according 
 |          | vLLM | Supported |
 |          | SGLang | Not yet supported |
 
+The Qwen3.5 BF16 SDPA backward NaN guard on GPUs targets the cuDNN path and does not apply to Ascend NPUs.
+On NPUs, choose `--attn_impl sdpa` or `--attn_impl flash_attention_2` according to the installed CANN and TorchNPU versions.
+
 ### Verified SFT combinations
 
 | algorithm | model families              | strategy              | hardware          |
